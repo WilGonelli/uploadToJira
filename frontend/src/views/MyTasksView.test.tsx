@@ -4,7 +4,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MyTasksView } from "./MyTasksView.js";
 import * as taskApi from "../api/taskApi.js";
-import { Project } from "../models/Project.js";
+import { Project, createDefaultProjectJiraRules } from "../models/Project.js";
 
 vi.mock("../api/taskApi.js");
 vi.mock("../api/commentApi.js");
@@ -13,10 +13,14 @@ describe("MyTasksView", () => {
   const mockProject: Project = {
     id: "proj-1",
     name: "Customer Portal",
+    description: "Portal description",
     jiraProjectKey: "IMPCT",
     jiraParentKey: "IMPCT-297",
+    jiraIssueType: "Task",
+    taskLanguage: "pt-BR",
     rootPath: "",
     contextMarkdown: "Context description",
+    jiraRules: createDefaultProjectJiraRules(),
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };

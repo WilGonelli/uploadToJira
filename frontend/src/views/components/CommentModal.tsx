@@ -1,28 +1,43 @@
 import React, { useEffect, useRef } from "react";
 import { JiraTask } from "../../models/JiraTask.js";
 import { TaskComment } from "../../models/TaskComment.js";
-import { X, Sparkles, UploadCloud, CheckCircle2 } from "lucide-react";
+import {
+  X,
+  Sparkles,
+  UploadCloud,
+  CheckCircle2,
+  AlertCircle,
+} from "lucide-react";
 import styles from "./CommentModal.module.css";
 
-interface CommentModalProps {
+/**
+ * Props for {@link CommentModal}.
+ */
+export interface CommentModalProps {
   isOpen: boolean;
   task: JiraTask | null;
   commentDraft: TaskComment | null;
   isGenerating: boolean;
   isUploading: boolean;
+  errorMessage: string | null;
   successMessage: string | null;
   onClose: () => void;
-  onGenerate: (rootPath?: string) => void;
+  onGenerate: () => void;
   onUpdateMarkdown: (markdown: string) => void;
   onUploadToJira: () => void;
 }
 
+/**
+ * Accessible modal for generating, reviewing, editing, and publishing
+ * a technical implementation comment to a Jira issue.
+ */
 export const CommentModal: React.FC<CommentModalProps> = ({
   isOpen,
   task,
   commentDraft,
   isGenerating,
   isUploading,
+  errorMessage,
   successMessage,
   onClose,
   onGenerate,
@@ -49,9 +64,11 @@ export const CommentModal: React.FC<CommentModalProps> = ({
       aria-modal="true"
       aria-labelledby="comment-modal-title"
       className={styles.backdrop}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div ref={dialogRef} className={styles.modal}>
-        {/* Header */}
         <div className={styles.header}>
           <div>
             <span className={styles.issueKeyBadge}>
@@ -65,7 +82,7 @@ export const CommentModal: React.FC<CommentModalProps> = ({
             type="button"
             onClick={onClose}
             className={styles.closeButton}
-            aria-label="Close comment dialog"
+            aria-label="Fechar janela de comentário"
           >
             <X
               style={{ width: "1.25rem", height: "1.25rem" }}
@@ -74,23 +91,44 @@ export const CommentModal: React.FC<CommentModalProps> = ({
           </button>
         </div>
 
-        {/* Content Body */}
         <div className={styles.body}>
-          {/* Action to trigger AI analysis */}
+          {errorMessage && (
+            <div
+              role="alert"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "0.5rem",
+                backgroundColor: "var(--color-danger-bg)",
+                border: "1px solid var(--color-danger-border)",
+                color: "#fca5a5",
+                padding: "0.75rem 1rem",
+                borderRadius: "var(--radius-md)",
+                fontSize: "0.8125rem",
+              }}
+            >
+              <AlertCircle
+                style={{ width: "1rem", height: "1rem", flexShrink: 0 }}
+                aria-hidden="true"
+              />
+              <span>{errorMessage}</span>
+            </div>
+          )}
+
           <div className={styles.aiActionBox}>
             <div>
               <p className={styles.aiActionTitle}>
                 Análise de Código & Comentário Automático
               </p>
               <p className={styles.aiActionSubtitle}>
-                A IA lê a descrição da task e os arquivos do projeto para
-                redigir o comentário.
+                A IA lê o contexto do projeto, a descrição da task e os arquivos
+                relevantes para redigir o comentário.
               </p>
             </div>
             <button
               type="button"
               disabled={isGenerating}
-              onClick={() => onGenerate()}
+              onClick={onGenerate}
               className={styles.generateButton}
             >
               <Sparkles
@@ -101,7 +139,6 @@ export const CommentModal: React.FC<CommentModalProps> = ({
             </button>
           </div>
 
-          {/* Comment Markdown Preview & Manual Editor */}
           <div>
             <label htmlFor="comment-editor" className={styles.editorLabel}>
               Comentário Técnico (Revisão Manual)
@@ -111,13 +148,12 @@ export const CommentModal: React.FC<CommentModalProps> = ({
               rows={10}
               value={commentDraft?.rawMarkdown || ""}
               onChange={(e) => onUpdateMarkdown(e.target.value)}
-              placeholder="Clique em 'Gerar com IA' para criar o comentário ou escreva manualmente seguindo as regras..."
+              placeholder="Clique em 'Gerar com IA' para criar o comentário ou escreva manualmente..."
               className={styles.editorTextarea}
             />
           </div>
         </div>
 
-        {/* Footer Actions */}
         <div className={styles.footer}>
           <div>
             {successMessage && (
@@ -154,7 +190,7 @@ export const CommentModal: React.FC<CommentModalProps> = ({
                 style={{ width: "1rem", height: "1rem" }}
                 aria-hidden="true"
               />
-              <span>{isUploading ? "Enviando..." : "Upload Comentário"}</span>
+              <span>{isUploading ? "Enviando..." : "Publicar Comentário"}</span>
             </button>
           </div>
         </div>

@@ -1,8 +1,13 @@
 import { TaskComment } from "../../domain/entities/TaskComment.js";
 import { IAIService } from "../../domain/services/IAIService.js";
 import { ICodebaseScanner } from "../../domain/services/ICodebaseScanner.js";
+import { IProjectRepository } from "../../domain/repositories/IProjectRepository.js";
 
+/**
+ * Input command for generating a technical implementation comment for a Jira issue.
+ */
 export interface GenerateCommentCommand {
+  projectId?: string;
   issueKey: string;
   summary: string;
   jiraDescription?: string;
@@ -11,14 +16,24 @@ export interface GenerateCommentCommand {
   keywords?: string[];
 }
 
+/**
+ * Use case that inspects relevant codebase files and uses the project's stored
+ * technical context to draft a Jira implementation comment.
+ */
 export class GenerateCommentUseCase {
   constructor(
     private readonly aiService: IAIService,
     private readonly codebaseScanner: ICodebaseScanner,
+    private readonly projectRepo?: IProjectRepository,
   ) {}
 
   public async execute(command: GenerateCommentCommand): Promise<TaskComment> {
-    const rootPath = command.rootPath || "";
+    const project =
+      command.projectId && this.projectRepo
+        ? await this.projectRepo.findById(command.projectId)
+        : null;
+
+    const rootPath = command.rootPath?.trim() || project?.rootPath || "";
     const keywords =
       command.keywords && command.keywords.length > 0
         ? command.keywords
@@ -45,6 +60,8 @@ export class GenerateCommentUseCase {
       summary: command.summary,
       jiraDescription: command.jiraDescription || "",
       dod: command.dod || "",
+      projectContextMarkdown: project?.contextMarkdown,
+      taskLanguage: project?.taskLanguage || "pt-BR",
       codeChangesSummary:
         codeChangesSummary ||
         "Code changes inferred from task summary and project context.",

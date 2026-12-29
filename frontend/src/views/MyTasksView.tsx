@@ -477,13 +477,17 @@ export const MyTasksView: React.FC<MyTasksViewProps> = ({
         commentDraft={state.generatedCommentDraft}
         isGenerating={state.isGeneratingComment}
         isUploading={state.isUploadingComment}
+        errorMessage={state.commentError}
         successMessage={state.commentSuccessMessage}
         onClose={actions.closeCommentModal}
         onGenerate={() =>
-          actions.handleGenerateComment(selectedProject?.rootPath)
+          void actions.handleGenerateComment({
+            projectId: selectedProject?.id,
+            rootPath: selectedProject?.rootPath,
+          })
         }
         onUpdateMarkdown={actions.handleUpdateCommentMarkdown}
-        onUploadToJira={actions.handleUploadCommentToJira}
+        onUploadToJira={() => void actions.handleUploadCommentToJira()}
       />
     </div>
   );

@@ -2,7 +2,19 @@ import { Request, Response } from "express";
 import { PlanTasksUseCase } from "../../application/use-cases/PlanTasksUseCase.js";
 import { UploadTasksUseCase } from "../../application/use-cases/UploadTasksUseCase.js";
 import { GetMyTasksUseCase } from "../../application/use-cases/GetMyTasksUseCase.js";
+import {
+  planTasksSchema,
+  uploadTasksSchema,
+  formatZodError,
+} from "./validation.js";
 
+function toErrorMessage(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message ? err.message : fallback;
+}
+
+/**
+ * HTTP controller for task planning, Jira batch upload, and assigned issue lookup.
+ */
 export class TaskController {
   constructor(
     private readonly planTasksUC: PlanTasksUseCase,
@@ -11,37 +23,42 @@ export class TaskController {
   ) {}
 
   public async planTasks(req: Request, res: Response): Promise<void> {
+    const parsed = planTasksSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res
+        .status(400)
+        .json({ success: false, error: formatZodError(parsed.error) });
+      return;
+    }
+
     try {
-      const { projectId, userPrompt } = req.body;
-      if (!projectId || !userPrompt) {
-        res.status(400).json({
-          success: false,
-          error: "Fields 'projectId' and 'userPrompt' are required",
-        });
-        return;
-      }
-      const tasks = await this.planTasksUC.execute({ projectId, userPrompt });
+      const tasks = await this.planTasksUC.execute(parsed.data);
       res.json({ success: true, data: tasks });
-    } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+    } catch (err: unknown) {
+      res.status(500).json({
+        success: false,
+        error: toErrorMessage(err, "Failed to plan tasks"),
+      });
     }
   }
 
   public async uploadTasks(req: Request, res: Response): Promise<void> {
+    const parsed = uploadTasksSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res
+        .status(400)
+        .json({ success: false, error: formatZodError(parsed.error) });
+      return;
+    }
+
     try {
-      const { projectId, tasks } = req.body;
-      if (!projectId || !Array.isArray(tasks) || tasks.length === 0) {
-        res.status(400).json({
-          success: false,
-          error:
-            "Fields 'projectId' and a non-empty 'tasks' array are required",
-        });
-        return;
-      }
-      const result = await this.uploadTasksUC.execute({ projectId, tasks });
+      const result = await this.uploadTasksUC.execute(parsed.data);
       res.json({ success: true, data: result });
-    } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+    } catch (err: unknown) {
+      res.status(500).json({
+        success: false,
+        error: toErrorMessage(err, "Failed to upload tasks"),
+      });
     }
   }
 
@@ -52,9 +69,8 @@ export class TaskController {
       const maxResults = req.query.maxResults
         ? parseInt(req.query.maxResults as string, 10)
         : undefined;
-      const onlyMyTasks = req.query.onlyMyTasks === "false" ? false : true;
-      const onlyCurrentSprint =
-        req.query.onlyCurrentSprint === "false" ? false : true;
+      const onlyMyTasks = req.query.onlyMyTasks !== "false";
+      const onlyCurrentSprint = req.query.onlyCurrentSprint !== "false";
       const tasks = await this.getMyTasksUC.execute(
         statusCategory,
         maxResults,
@@ -63,8 +79,11 @@ export class TaskController {
         onlyCurrentSprint,
       );
       res.json({ success: true, data: tasks });
-    } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+    } catch (err: unknown) {
+      res.status(500).json({
+        success: false,
+        error: toErrorMessage(err, "Failed to fetch assigned tasks"),
+      });
     }
   }
 }

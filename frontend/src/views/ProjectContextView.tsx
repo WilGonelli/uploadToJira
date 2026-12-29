@@ -1,10 +1,15 @@
 import React, { useState, useEffect } from "react";
-import { Project } from "../models/Project.js";
 import {
-  useProjectContextViewModel,
+  Project,
+  ProjectTaskRule,
+  resolveEffectiveTaskRules,
+  isValidJiraIssueKey,
+} from "../models/Project.js";
+import {
   ProjectContextState,
   ProjectContextActions,
 } from "../viewmodels/useProjectContextViewModel.js";
+import { TaskRulesEditor } from "./components/TaskRulesEditor.js";
 import {
   Settings2,
   ScanSearch,
@@ -14,43 +19,100 @@ import {
   Cpu,
   Loader2,
   FolderPlus,
+  Edit3,
+  Trash2,
+  History,
 } from "lucide-react";
 import styles from "./ProjectContextView.module.css";
 
-interface ProjectContextViewProps {
-  viewModel?: {
+/**
+ * Props for {@link ProjectContextView}.
+ */
+export interface ProjectContextViewProps {
+  viewModel: {
     state: ProjectContextState;
     actions: ProjectContextActions;
   };
-  selectedProject?: Project | null;
-  onOpenCreateProjectModal?: () => void;
+  onOpenCreateProjectModal: () => void;
+  onOpenEditProjectModal: (project: Project) => void;
 }
 
+/**
+ * Project configuration, AI technical context management, codebase scanner,
+ * and historical task deduplication log view.
+ */
 export const ProjectContextView: React.FC<ProjectContextViewProps> = ({
   viewModel,
-  selectedProject: propSelectedProject,
   onOpenCreateProjectModal,
+  onOpenEditProjectModal,
 }) => {
-  const fallbackVm = useProjectContextViewModel();
-  const { state, actions } = viewModel ?? fallbackVm;
+  const { state, actions } = viewModel;
+  const activeProject = state.selectedProject;
+
   const [manualText, setManualText] = useState("");
   const [workspaceScanPath, setWorkspaceScanPath] = useState("");
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const [rulesDraft, setRulesDraft] = useState<ProjectTaskRule[]>([]);
+  const [rulesError, setRulesError] = useState<string | null>(null);
+  const [rulesSaveSuccess, setRulesSaveSuccess] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
 
-  const activeProject = state.selectedProject || propSelectedProject;
-
-  // When activeProject changes or has existing context, synchronize draft if empty
   useEffect(() => {
-    if (activeProject?.contextMarkdown && !state.refinedContextDraft) {
-      actions.setDraft(activeProject.contextMarkdown);
+    if (activeProject) {
+      setRulesDraft(resolveEffectiveTaskRules(activeProject));
+    } else {
+      setRulesDraft([]);
     }
-  }, [activeProject?.id, activeProject?.contextMarkdown]);
+    setRulesError(null);
+    setRulesSaveSuccess(false);
+  }, [activeProject]);
+
+  const handleSaveRules = async () => {
+    if (!activeProject) return;
+    for (const rule of rulesDraft) {
+      if (!rule.name.trim()) {
+        setRulesError("Todas as regras precisam ter um nome de categoria.");
+        return;
+      }
+      if (!isValidJiraIssueKey(rule.parentKey)) {
+        setRulesError(
+          `Parent Key inválido em "${rule.name}": "${rule.parentKey}". Use CHAVE-123 ou deixe em branco.`,
+        );
+        return;
+      }
+    }
+
+    setRulesError(null);
+    try {
+      const sanitizedRules = rulesDraft.map((r) => ({
+        ...r,
+        name: r.name.trim(),
+        parentKey: r.parentKey.trim().toUpperCase(),
+        phase: r.phase.trim(),
+        activity: r.activity.trim(),
+      }));
+      const defaultRule =
+        sanitizedRules.find((r) => r.isDefault) || sanitizedRules[0];
+
+      await actions.updateProjectDetails(activeProject.id, {
+        jiraParentKey: defaultRule?.parentKey || "",
+        jiraRules: {
+          ...activeProject.jiraRules,
+          taskRules: sanitizedRules,
+        },
+      });
+      setRulesSaveSuccess(true);
+      setTimeout(() => setRulesSaveSuccess(false), 4000);
+    } catch (err: unknown) {
+      setRulesError(
+        err instanceof Error ? err.message : "Erro ao salvar regras.",
+      );
+    }
+  };
 
   const handleSaveDraft = async () => {
     if (!activeProject) {
-      if (onOpenCreateProjectModal) {
-        onOpenCreateProjectModal();
-      }
+      onOpenCreateProjectModal();
       return;
     }
     const ok = await actions.updateProjectContext(
@@ -60,6 +122,14 @@ export const ProjectContextView: React.FC<ProjectContextViewProps> = ({
     if (ok) {
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 4000);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!activeProject) return;
+    const deleted = await actions.deleteProjectById(activeProject.id);
+    if (deleted) {
+      setConfirmingDelete(false);
     }
   };
 
@@ -79,59 +149,100 @@ export const ProjectContextView: React.FC<ProjectContextViewProps> = ({
           <div>
             <h2 className={styles.headerTitle}>
               <Settings2
-                style={{
-                  width: "1.25rem",
-                  height: "1.25rem",
-                  color: "#60a5fa",
-                }}
+                style={{ width: "1.25rem", height: "1.25rem", color: "#60a5fa" }}
                 aria-hidden="true"
               />
-              <span>Gerenciamento de Contexto do Projeto</span>
+              <span>Projetos, Contexto & Histórico</span>
             </h2>
             <p className={styles.headerSubtitle}>
-              O contexto é o cérebro que guia a IA do Gemini ao decompor tarefas
-              e entender as convenções de código do seu time.
+              O contexto técnico é criado a partir da descrição do projeto e
+              usado automaticamente em toda criação de tasks.
             </p>
           </div>
-          {activeProject ? (
-            <div
-              style={{
-                backgroundColor: "var(--color-bg-surface-elevated)",
-                border: "1px solid var(--color-border-default)",
-                padding: "0.375rem 0.75rem",
-                borderRadius: "var(--radius-md)",
-                fontSize: "0.75rem",
-                color: "var(--color-text-secondary)",
-              }}
-            >
-              Projeto Ativo:{" "}
-              <strong style={{ color: "var(--color-text-primary)" }}>
-                {activeProject.name}
-              </strong>{" "}
-              ({activeProject.jiraProjectKey})
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={onOpenCreateProjectModal}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "0.375rem",
-                backgroundColor: "var(--color-primary)",
-                color: "#ffffff",
-                padding: "0.375rem 0.75rem",
-                borderRadius: "var(--radius-md)",
-                border: "none",
-                fontSize: "0.75rem",
-                fontWeight: 600,
-                cursor: "pointer",
-              }}
-            >
-              <FolderPlus style={{ width: "1rem", height: "1rem" }} />
-              <span>Cadastrar Projeto</span>
-            </button>
-          )}
+
+          <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+            {activeProject ? (
+              <>
+                <div
+                  style={{
+                    backgroundColor: "var(--color-bg-surface-elevated)",
+                    border: "1px solid var(--color-border-default)",
+                    padding: "0.375rem 0.75rem",
+                    borderRadius: "var(--radius-md)",
+                    fontSize: "0.75rem",
+                    color: "var(--color-text-secondary)",
+                  }}
+                >
+                  Ativo:{" "}
+                  <strong style={{ color: "var(--color-text-primary)" }}>
+                    {activeProject.name}
+                  </strong>{" "}
+                  ({activeProject.jiraProjectKey})
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenEditProjectModal(activeProject)}
+                  className={styles.primaryButton}
+                  style={{
+                    backgroundColor: "var(--color-bg-surface-elevated)",
+                    border: "1px solid var(--color-border-default)",
+                    color: "var(--color-text-primary)",
+                  }}
+                  aria-label="Editar configurações do projeto ativo"
+                >
+                  <Edit3 style={{ width: "0.875rem", height: "0.875rem" }} aria-hidden="true" />
+                  <span>Editar</span>
+                </button>
+                {confirmingDelete ? (
+                  <div style={{ display: "flex", gap: "0.375rem" }}>
+                    <button
+                      type="button"
+                      onClick={() => void handleConfirmDelete()}
+                      className={styles.primaryButton}
+                      style={{ backgroundColor: "var(--color-danger)" }}
+                    >
+                      Confirmar Exclusão
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingDelete(false)}
+                      className={styles.primaryButton}
+                      style={{
+                        backgroundColor: "var(--color-bg-surface-elevated)",
+                        color: "var(--color-text-secondary)",
+                      }}
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingDelete(true)}
+                    className={styles.primaryButton}
+                    style={{
+                      backgroundColor: "var(--color-danger-bg)",
+                      border: "1px solid var(--color-danger-border)",
+                      color: "#fca5a5",
+                    }}
+                    aria-label="Excluir projeto ativo"
+                  >
+                    <Trash2 style={{ width: "0.875rem", height: "0.875rem" }} aria-hidden="true" />
+                    <span>Excluir</span>
+                  </button>
+                )}
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={onOpenCreateProjectModal}
+                className={styles.primaryButton}
+              >
+                <FolderPlus style={{ width: "1rem", height: "1rem" }} aria-hidden="true" />
+                <span>Cadastrar Projeto</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -152,7 +263,7 @@ export const ProjectContextView: React.FC<ProjectContextViewProps> = ({
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
-            <span style={{ fontWeight: 700 }}>Erro ao processar:</span>
+            <span style={{ fontWeight: 700 }}>Erro:</span>
             <span>{state.error}</span>
           </div>
           <button
@@ -172,7 +283,7 @@ export const ProjectContextView: React.FC<ProjectContextViewProps> = ({
         </div>
       )}
 
-      {/* Real-time AI Reading and Generating Context Indicator */}
+      {/* AI Scanning Banner */}
       {state.isScanning && (
         <div role="status" aria-live="polite" className={styles.scanningBanner}>
           <div className={styles.scanningHeader}>
@@ -182,11 +293,10 @@ export const ProjectContextView: React.FC<ProjectContextViewProps> = ({
               </div>
               <div>
                 <h3 className={styles.scanningTitle}>
-                  IA do Gemini Inspecionando o Projeto...
+                  IA Processando Contexto do Projeto...
                 </h3>
                 <p className={styles.scanningStepText}>
-                  {state.scanStepMessage ||
-                    "Processando e estruturando arquitetura de software..."}
+                  {state.scanStepMessage || "Estruturando arquitetura e padrões..."}
                 </p>
               </div>
             </div>
@@ -196,60 +306,45 @@ export const ProjectContextView: React.FC<ProjectContextViewProps> = ({
               aria-hidden="true"
             />
           </div>
-
-          {/* Animated Scanning Bar */}
           <div className={styles.progressBarContainer} aria-hidden="true">
             <div className={styles.progressBarActive} />
-          </div>
-
-          <div className={styles.scanningStepsList}>
-            <div className={styles.scanningStepItem}>
-              <span className={styles.stepDotActive} aria-hidden="true" />
-              <span>
-                1. Varrendo arquivos de código, configurações e pacotes do
-                repositório
-              </span>
-            </div>
-            <div className={styles.scanningStepItem}>
-              <span className={styles.stepDotActive} aria-hidden="true" />
-              <span>
-                2. Mapeando convenções arquiteturais, dependências e padrões do
-                time
-              </span>
-            </div>
-            <div className={styles.scanningStepItem}>
-              <span className={styles.stepDotActive} aria-hidden="true" />
-              <span>
-                3. Sintetizando contexto técnico no formato do gerador de
-                tarefas
-              </span>
-            </div>
           </div>
         </div>
       )}
 
       <div className={styles.mainGrid}>
-        {/* Left Column: Context Ingestion / Refinement */}
+        {/* Left Column: Ingestion / Refinement */}
         <div className={styles.leftColumn}>
-          {/* Option A: Automated Scan */}
+          {activeProject?.description && (
+            <div className={styles.optionCard}>
+              <h3 className={styles.optionTitle}>Descrição Inicial do Projeto</h3>
+              <p className={styles.optionDesc}>{activeProject.description}</p>
+            </div>
+          )}
+
+          {/* Option 1: Automated Scan */}
           <div className={styles.optionCard}>
             <h3 className={styles.optionTitle}>
               <ScanSearch
                 style={{ width: "1rem", height: "1rem", color: "#60a5fa" }}
                 aria-hidden="true"
               />
-              <span>Opção 1: Varredura Automática de Código</span>
+              <span>Varredura Automática de Código</span>
             </h3>
             <p className={styles.optionDesc}>
-              Aponte para o diretório no workspace; a ferramenta lerá
-              dependências e arquivos para gerar o contexto técnico.
+              Aponte para o diretório local do projeto; a IA lê dependências e
+              arquivos para atualizar o contexto técnico.
             </p>
             <div className={styles.scanInputRow}>
               <input
                 type="text"
+                aria-label="Caminho do diretório do projeto para varredura"
                 value={workspaceScanPath}
                 onChange={(e) => setWorkspaceScanPath(e.target.value)}
-                placeholder="Caminho relativo (ex: my-project) ou vazio para workspace raiz"
+                placeholder={
+                  activeProject?.rootPath ||
+                  "ex: meu-projeto ou C:/projects/meu-projeto"
+                }
                 className={styles.textInput}
               />
               <button
@@ -257,10 +352,8 @@ export const ProjectContextView: React.FC<ProjectContextViewProps> = ({
                 disabled={state.isLoading}
                 onClick={() => {
                   const targetPath =
-                    workspaceScanPath.trim() ||
-                    state.selectedProject?.rootPath ||
-                    "";
-                  actions.autoGenerateContext(targetPath);
+                    workspaceScanPath.trim() || activeProject?.rootPath || "";
+                  void actions.autoGenerateContext(targetPath);
                 }}
                 className={styles.primaryButton}
               >
@@ -269,39 +362,43 @@ export const ProjectContextView: React.FC<ProjectContextViewProps> = ({
             </div>
           </div>
 
-          {/* Option B: Manual Input with AI Clarification */}
+          {/* Option 2: Iterative AI Refinement */}
           <div className={styles.optionCard}>
             <h3 className={styles.optionTitle}>
               <Sparkles
                 style={{ width: "1rem", height: "1rem", color: "#a5b4fc" }}
                 aria-hidden="true"
               />
-              <span>Opção 2: Contexto Manual com Refinamento Interativo</span>
+              <span>Refinar Contexto com IA</span>
             </h3>
             <p className={styles.optionDesc}>
-              Descreva as regras do projeto. O Gemini avaliará se faltam dados
-              cruciais e fará perguntas para aprimorar o contexto.
+              Adicione novas regras, decisões de arquitetura ou responda às
+              perguntas da IA abaixo.
             </p>
             <textarea
               rows={4}
+              aria-label="Instruções ou respostas para refinamento do contexto"
               value={manualText}
               onChange={(e) => setManualText(e.target.value)}
-              placeholder="Descreva a stack, bibliotecas de teste, padrões arquiteturais, chaves de Phase e Activity..."
+              placeholder="Descreva mudanças na stack, convenções Jira, módulos novos ou responda às perguntas da IA..."
               className={styles.manualTextarea}
             />
             <div style={{ display: "flex", justifyContent: "flex-end" }}>
               <button
                 type="button"
                 disabled={state.isLoading || !manualText.trim()}
-                onClick={() => actions.refineContextWithAi(manualText)}
+                onClick={() => {
+                  void actions.refineContextWithAi(manualText);
+                  setManualText("");
+                }}
                 className={styles.refineButton}
               >
-                {state.isScanning ? "Analisando..." : "Refinar com Gemini"}
+                {state.isScanning ? "Analisando..." : "Refinar com IA"}
               </button>
             </div>
           </div>
 
-          {/* Clarification Questions from Gemini */}
+          {/* Clarification Questions */}
           {state.clarificationQuestions.length > 0 && (
             <div className={styles.clarificationCard}>
               <h4 className={styles.clarificationTitle}>
@@ -316,29 +413,19 @@ export const ProjectContextView: React.FC<ProjectContextViewProps> = ({
                   <li key={i}>{q}</li>
                 ))}
               </ul>
-              <p
-                style={{
-                  fontSize: "0.6875rem",
-                  color: "#fef08a",
-                  paddingTop: "0.25rem",
-                }}
-              >
-                Responda às dúvidas acima no campo manual e clique em "Refinar
-                com Gemini" novamente.
-              </p>
             </div>
           )}
         </div>
 
-        {/* Right Column: Refined Context Draft & Persistence */}
+        {/* Right Column: Active Context Editor */}
         <div className={styles.rightColumn}>
           <div>
             <div className={styles.editorHeader}>
               <label htmlFor="context-draft" className={styles.editorLabel}>
-                Contexto Final Ativo (Persistido no SQLite)
+                Contexto Final Ativo (Usado em toda criação de tasks)
               </label>
               {saveSuccess && (
-                <span className={styles.savedBadge}>
+                <span className={styles.savedBadge} role="status">
                   <Check
                     style={{ width: "0.875rem", height: "0.875rem" }}
                     aria-hidden="true"
@@ -366,24 +453,11 @@ export const ProjectContextView: React.FC<ProjectContextViewProps> = ({
               paddingTop: "0.5rem",
             }}
           >
-            {!activeProject && (
-              <span
-                style={{ fontSize: "0.75rem", color: "var(--color-warning)" }}
-              >
-                Nenhum projeto cadastrado no banco. Clique abaixo para cadastrar
-                e vincular.
-              </span>
-            )}
             <button
               type="button"
               disabled={state.isLoading || !state.refinedContextDraft.trim()}
-              onClick={handleSaveDraft}
+              onClick={() => void handleSaveDraft()}
               className={styles.saveButton}
-              title={
-                !state.refinedContextDraft.trim()
-                  ? "Escaneie ou digite um contexto primeiro"
-                  : "Salvar contexto"
-              }
             >
               <Check
                 style={{ width: "1rem", height: "1rem" }}
@@ -398,6 +472,167 @@ export const ProjectContextView: React.FC<ProjectContextViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Per-Project Jira Routing Rules (Parent, Phase, Activity, SP) */}
+      {activeProject && (
+        <section
+          aria-labelledby="task-rules-heading"
+          className={styles.optionCard}
+          style={{ marginTop: "0.5rem" }}
+        >
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: "0.5rem",
+            }}
+          >
+            <h3 id="task-rules-heading" className={styles.optionTitle}>
+              <Settings2
+                style={{ width: "1rem", height: "1rem", color: "#60a5fa" }}
+                aria-hidden="true"
+              />
+              <span>Regras de Parent, Phase & Activity ({activeProject.jiraProjectKey})</span>
+            </h3>
+            {rulesSaveSuccess && (
+              <span className={styles.savedBadge} role="status">
+                <Check
+                  style={{ width: "0.875rem", height: "0.875rem" }}
+                  aria-hidden="true"
+                />
+                <span>Regras salvas!</span>
+              </span>
+            )}
+          </div>
+
+          {rulesError && (
+            <div
+              role="alert"
+              style={{
+                backgroundColor: "var(--color-danger-bg)",
+                border: "1px solid var(--color-danger-border)",
+                color: "#fca5a5",
+                padding: "0.625rem 0.75rem",
+                borderRadius: "var(--radius-md)",
+                fontSize: "0.75rem",
+              }}
+            >
+              {rulesError}
+            </div>
+          )}
+
+          <TaskRulesEditor
+            rules={rulesDraft}
+            jiraProjectKey={activeProject.jiraProjectKey}
+            onChange={setRulesDraft}
+          />
+
+          <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "0.5rem" }}>
+            <button
+              type="button"
+              disabled={state.isLoading}
+              onClick={() => void handleSaveRules()}
+              className={styles.saveButton}
+            >
+              <Check
+                style={{ width: "1rem", height: "1rem" }}
+                aria-hidden="true"
+              />
+              <span>Salvar Regras em &quot;{activeProject.name}&quot;</span>
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* Historical Tasks Deduplication Log */}
+      {activeProject && (
+        <section
+          aria-labelledby="history-heading"
+          className={styles.optionCard}
+          style={{ marginTop: "0.5rem" }}
+        >
+          <h3 id="history-heading" className={styles.optionTitle}>
+            <History
+              style={{ width: "1rem", height: "1rem", color: "#60a5fa" }}
+              aria-hidden="true"
+            />
+            <span>
+              Histórico de Tasks Enviadas ({state.historicalTasks.length})
+            </span>
+          </h3>
+          <p className={styles.optionDesc}>
+            Estas tasks são enviadas à IA como memória do que já foi criado,
+            evitando tarefas duplicadas.
+          </p>
+
+          {state.isLoadingHistory ? (
+            <p className={styles.optionDesc}>Carregando histórico...</p>
+          ) : state.historicalTasks.length === 0 ? (
+            <p className={styles.optionDesc}>
+              Nenhuma task registrada no histórico deste projeto ainda.
+            </p>
+          ) : (
+            <ul
+              role="list"
+              style={{
+                listStyle: "none",
+                display: "flex",
+                flexDirection: "column",
+                gap: "0.5rem",
+                marginTop: "0.5rem",
+              }}
+            >
+              {state.historicalTasks.map((item) => (
+                <li
+                  key={item.id}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "0.75rem",
+                    padding: "0.625rem 0.75rem",
+                    borderRadius: "var(--radius-md)",
+                    backgroundColor: "var(--color-bg-input)",
+                    border: "1px solid var(--color-border-subtle)",
+                    fontSize: "0.75rem",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+                    <strong style={{ color: "#93c5fd", fontFamily: "var(--font-mono)" }}>
+                      {item.jiraIssueKey || `#${item.taskNumber}`}
+                    </strong>
+                    <span style={{ color: "var(--color-text-primary)" }}>
+                      {item.summary}
+                    </span>
+                    <span style={{ color: "var(--color-text-dim)" }}>
+                      ({item.storyPoints} SP)
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void actions.removeHistoricalTask(item.id)}
+                    aria-label={`Remover ${item.summary} do histórico`}
+                    style={{
+                      background: "transparent",
+                      border: "none",
+                      color: "#f87171",
+                      cursor: "pointer",
+                      padding: "0.25rem",
+                    }}
+                  >
+                    <Trash2
+                      style={{ width: "0.875rem", height: "0.875rem" }}
+                      aria-hidden="true"
+                    />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
     </div>
   );
 };

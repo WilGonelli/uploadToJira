@@ -1,7 +1,5 @@
 import express from "express";
 import cors from "cors";
-import fs from "fs";
-import path from "path";
 import { loadConfig } from "./config/index.js";
 import { SqliteDatabase } from "./infrastructure/database/SqliteDatabase.js";
 import { SqliteProjectRepository } from "./infrastructure/database/SqliteProjectRepository.js";
@@ -21,61 +19,23 @@ import { TaskController } from "./interfaces/http/taskController.js";
 import { CommentController } from "./interfaces/http/commentController.js";
 import { createApiRouter } from "./interfaces/http/routes.js";
 
-async function bootstrap() {
+async function bootstrap(): Promise<void> {
   const config = loadConfig();
 
-  // 1. Initialize Database & Repositories
+  // 1. Initialize Database & Repositories (with idempotent migrations)
   const database = new SqliteDatabase(config.databasePath);
   const projectRepo = new SqliteProjectRepository(database.getDatabase());
   const historicalRepo = new SqliteHistoricalTaskRepository(
     database.getDatabase(),
   );
 
-  // Load default engineering context from docs if available
-  const defaultContextPath = path.resolve(
-    process.cwd(),
-    "Docs/examples/project-context.md",
-  );
-  let defaultContext = "";
-  try {
-    if (fs.existsSync(defaultContextPath)) {
-      defaultContext = fs.readFileSync(defaultContextPath, "utf-8");
-    }
-  } catch {
-    defaultContext = "";
-  }
-
-  // Auto-seed default project if database is freshly created or populate context
-  const existingProjects = await projectRepo.findAll();
-  if (existingProjects.length === 0) {
-    const defaultProjectKey = config.jira.projectKey || "IMPCT";
-    const defaultParentKey = config.jira.parentKey || "IMPCT-297";
-    await projectRepo.create({
-      name: `Projeto Principal (${defaultProjectKey})`,
-      jiraProjectKey: defaultProjectKey,
-      jiraParentKey: defaultParentKey,
-      rootPath: config.workspaceRootPath || "",
-      contextMarkdown: defaultContext,
-    });
-    console.log(
-      `🌱 Initialized default project (${defaultProjectKey} / ${defaultParentKey}) with project context`,
-    );
-  } else if (!existingProjects[0].contextMarkdown && defaultContext) {
-    await projectRepo.update(existingProjects[0].id, {
-      contextMarkdown: defaultContext,
-    });
-    console.log(
-      `🌱 Updated empty context in project ${existingProjects[0].name}`,
-    );
-  }
-
   // 2. Initialize Infrastructure Services
   const jiraService = new JiraService({
     domain: config.jira.domain,
     email: config.jira.email,
     apiToken: config.jira.apiToken,
-    projectKey: config.jira.projectKey,
-    parentKey: config.jira.parentKey,
+    defaultProjectKey: config.jira.defaultProjectKey || undefined,
+    defaultParentKey: config.jira.defaultParentKey || undefined,
     issueType: config.jira.issueType,
     storyPointsFieldId: config.jira.storyPointsFieldId,
     phaseFieldId: config.jira.phaseFieldId,
@@ -90,42 +50,49 @@ async function bootstrap() {
   );
   const codebaseScanner = new CodebaseScanner(config.workspaceRootPath);
 
-  // 3. Initialize Model Context Protocol (MCP) Server
-  const mcpServer = new JiraMcpServer({
-    jiraService,
-    aiService,
-    codebaseScanner,
-    projectRepository: projectRepo,
-    historicalTaskRepository: historicalRepo,
-  });
-
-  // If running with --mcp-stdio, attach directly to standard I/O
-  if (process.argv.includes("--mcp-stdio")) {
-    await mcpServer.startStdio();
-    console.log("Jira MCP Server running on stdio transport.");
-    return;
-  }
-
-  // 4. Initialize Use Cases
+  // 3. Initialize Use Cases
   const planTasksUC = new PlanTasksUseCase(
     projectRepo,
     historicalRepo,
     aiService,
   );
-  const uploadTasksUC = new UploadTasksUseCase(jiraService, historicalRepo);
+  const uploadTasksUC = new UploadTasksUseCase(
+    jiraService,
+    projectRepo,
+    historicalRepo,
+  );
   const getMyTasksUC = new GetMyTasksUseCase(jiraService);
   const generateCommentUC = new GenerateCommentUseCase(
     aiService,
     codebaseScanner,
+    projectRepo,
   );
   const uploadCommentUC = new UploadCommentUseCase(jiraService);
   const manageProjectUC = new ManageProjectUseCase(
     projectRepo,
+    historicalRepo,
     aiService,
     codebaseScanner,
+    jiraService,
   );
 
-  // 5. Initialize Controllers and Router
+  // 4. Optional stdio MCP Server mode
+  if (process.argv.includes("--mcp-stdio")) {
+    const mcpServer = new JiraMcpServer({
+      planTasksUC,
+      uploadTasksUC,
+      getMyTasksUC,
+      generateCommentUC,
+      uploadCommentUC,
+      manageProjectUC,
+      codebaseScanner,
+    });
+    await mcpServer.startStdio();
+    console.error("Jira MCP Server running on stdio transport.");
+    return;
+  }
+
+  // 5. Initialize Controllers and Express Router
   const projectController = new ProjectController(manageProjectUC);
   const taskController = new TaskController(
     planTasksUC,
@@ -145,34 +112,45 @@ async function bootstrap() {
     projectController,
     taskController,
     commentController,
+    {
+      dryRun: config.jira.isDryRun,
+      geminiConfigured: Boolean(config.gemini.apiKey),
+      geminiModel: config.gemini.model,
+      jiraConfigured: Boolean(
+        config.jira.domain && config.jira.email && config.jira.apiToken,
+      ),
+      jiraDomain: config.jira.domain,
+    },
   );
   app.use("/api", apiRouter);
 
   // Fallback error handler
   app.use(
     (
-      err: any,
+      err: unknown,
       _req: express.Request,
       res: express.Response,
       _next: express.NextFunction,
     ) => {
       console.error("Internal Server Error:", err);
-      res
-        .status(500)
-        .json({
-          success: false,
-          error: err.message || "Internal server error",
-        });
+      const message =
+        err instanceof Error ? err.message : "Internal server error";
+      res.status(500).json({
+        success: false,
+        error: message,
+      });
     },
   );
 
   const server = app.listen(config.port, () => {
     console.log(
-      `🚀 Jira AI Backend & MCP Server listening on http://localhost:${config.port}`,
+      `Jira AI Backend listening on http://localhost:${config.port}`,
     );
-    console.log(`📁 Database path: ${config.databasePath}`);
-    console.log(`🤖 Gemini model: ${config.gemini.model}`);
-    console.log(`🌐 Jira target: ${config.jira.domain || "Not configured"}`);
+    console.log(`Database: ${config.databasePath}`);
+    console.log(`Gemini model: ${config.gemini.model}`);
+    console.log(
+      `Jira mode: ${config.jira.isDryRun ? "DRY-RUN" : "LIVE"} (${config.jira.domain || "not configured"})`,
+    );
   });
 
   const handleShutdown = (signal: string) => {
@@ -183,7 +161,6 @@ async function bootstrap() {
       } catch (err) {
         console.error("Error closing database:", err);
       }
-      console.log("Backend server closed cleanly.");
       process.exit(0);
     });
   };
@@ -192,7 +169,7 @@ async function bootstrap() {
   process.on("SIGTERM", () => handleShutdown("SIGTERM"));
 }
 
-bootstrap().catch((error) => {
+bootstrap().catch((error: unknown) => {
   console.error("Fatal startup error:", error);
   process.exit(1);
 });

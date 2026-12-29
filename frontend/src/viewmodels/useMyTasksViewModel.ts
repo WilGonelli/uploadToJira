@@ -4,6 +4,9 @@ import { TaskComment } from "../models/TaskComment.js";
 import * as taskApi from "../api/taskApi.js";
 import * as commentApi from "../api/commentApi.js";
 
+/**
+ * Reactive state exposed by {@link useMyTasksViewModel}.
+ */
 export interface MyTasksState {
   projectKey: string;
   statusCategory: string;
@@ -17,9 +20,13 @@ export interface MyTasksState {
   generatedCommentDraft: TaskComment | null;
   isGeneratingComment: boolean;
   isUploadingComment: boolean;
+  commentError: string | null;
   commentSuccessMessage: string | null;
 }
 
+/**
+ * Actions exposed by {@link useMyTasksViewModel}.
+ */
 export interface MyTasksActions {
   setProjectKey: (key: string) => void;
   setStatusCategory: (category: string) => void;
@@ -33,12 +40,18 @@ export interface MyTasksActions {
   ) => Promise<void>;
   openCommentModal: (task: JiraTask) => void;
   closeCommentModal: () => void;
-  handleGenerateComment: (rootPath?: string) => Promise<void>;
+  handleGenerateComment: (params?: {
+    projectId?: string;
+    rootPath?: string;
+  }) => Promise<void>;
   handleUpdateCommentMarkdown: (markdown: string) => void;
   handleUploadCommentToJira: () => Promise<void>;
   clearError: () => void;
 }
 
+/**
+ * ViewModel governing Jira issue querying and AI technical comment logging.
+ */
 export function useMyTasksViewModel(initialProjectKey: string = ""): {
   state: MyTasksState;
   actions: MyTasksActions;
@@ -60,6 +73,7 @@ export function useMyTasksViewModel(initialProjectKey: string = ""): {
   const [isGeneratingComment, setIsGeneratingComment] =
     useState<boolean>(false);
   const [isUploadingComment, setIsUploadingComment] = useState<boolean>(false);
+  const [commentError, setCommentError] = useState<string | null>(null);
   const [commentSuccessMessage, setCommentSuccessMessage] = useState<
     string | null
   >(null);
@@ -94,8 +108,12 @@ export function useMyTasksViewModel(initialProjectKey: string = ""): {
           targetOnlyCurrentSprint,
         );
         setAssignedTasks(tasks);
-      } catch (err: any) {
-        setError(err.message || "Failed to load assigned Jira tasks.");
+      } catch (err: unknown) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Falha ao carregar tarefas do Jira.",
+        );
       } finally {
         setIsLoading(false);
       }
@@ -104,12 +122,15 @@ export function useMyTasksViewModel(initialProjectKey: string = ""): {
   );
 
   useEffect(() => {
-    loadAssignedTasks(initialProjectKey, undefined, true, true);
+    void loadAssignedTasks(initialProjectKey, undefined, true, true);
+    // Intentionally runs once on mount with initialProjectKey.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const openCommentModal = useCallback((task: JiraTask) => {
     setSelectedTaskForComment(task);
     setGeneratedCommentDraft(null);
+    setCommentError(null);
     setCommentSuccessMessage(null);
     setIsCommentModalOpen(true);
   }, []);
@@ -118,30 +139,35 @@ export function useMyTasksViewModel(initialProjectKey: string = ""): {
     setIsCommentModalOpen(false);
     setSelectedTaskForComment(null);
     setGeneratedCommentDraft(null);
+    setCommentError(null);
     setCommentSuccessMessage(null);
   }, []);
 
   const handleGenerateComment = useCallback(
-    async (rootPath?: string) => {
+    async (params?: { projectId?: string; rootPath?: string }) => {
       if (!selectedTaskForComment) return;
 
       setIsGeneratingComment(true);
-      setError(null);
+      setCommentError(null);
+      setCommentSuccessMessage(null);
 
       try {
         const comment = await commentApi.generateComment({
+          projectId: params?.projectId,
           issueKey:
             selectedTaskForComment.jiraIssueKey ||
             selectedTaskForComment.number,
           summary: selectedTaskForComment.summary,
           jiraDescription: selectedTaskForComment.jiraDescription,
           dod: selectedTaskForComment.dod,
-          rootPath: rootPath || "",
+          rootPath: params?.rootPath || "",
         });
         setGeneratedCommentDraft(comment);
-      } catch (err: any) {
-        setError(
-          err.message || "Failed to generate technical comment with AI.",
+      } catch (err: unknown) {
+        setCommentError(
+          err instanceof Error
+            ? err.message
+            : "Falha ao gerar comentário técnico com a IA.",
         );
       } finally {
         setIsGeneratingComment(false);
@@ -161,12 +187,14 @@ export function useMyTasksViewModel(initialProjectKey: string = ""): {
       !selectedTaskForComment?.jiraIssueKey ||
       !generatedCommentDraft?.rawMarkdown
     ) {
-      setError("Cannot upload comment: missing issue key or comment markdown.");
+      setCommentError(
+        "Não é possível enviar: chave da issue ou texto do comentário ausentes.",
+      );
       return;
     }
 
     setIsUploadingComment(true);
-    setError(null);
+    setCommentError(null);
 
     try {
       await commentApi.uploadComment(
@@ -174,10 +202,14 @@ export function useMyTasksViewModel(initialProjectKey: string = ""): {
         generatedCommentDraft.rawMarkdown,
       );
       setCommentSuccessMessage(
-        `Comment successfully posted to Jira issue ${selectedTaskForComment.jiraIssueKey}!`,
+        `Comentário publicado com sucesso em ${selectedTaskForComment.jiraIssueKey}!`,
       );
-    } catch (err: any) {
-      setError(err.message || "Failed to upload comment to Jira.");
+    } catch (err: unknown) {
+      setCommentError(
+        err instanceof Error
+          ? err.message
+          : "Falha ao publicar comentário no Jira.",
+      );
     } finally {
       setIsUploadingComment(false);
     }
@@ -199,6 +231,7 @@ export function useMyTasksViewModel(initialProjectKey: string = ""): {
       generatedCommentDraft,
       isGeneratingComment,
       isUploadingComment,
+      commentError,
       commentSuccessMessage,
     },
     actions: {

@@ -18,6 +18,9 @@ interface HistoricalTaskRow {
   uploaded_at: string;
 }
 
+/**
+ * SQLite implementation of the historical task repository.
+ */
 export class SqliteHistoricalTaskRepository implements IHistoricalTaskRepository {
   private readonly db: Database.Database;
 
@@ -37,6 +40,12 @@ export class SqliteHistoricalTaskRepository implements IHistoricalTaskRepository
       dod: row.dod,
       uploadedAt: row.uploaded_at,
     };
+  }
+
+  public async findById(id: string): Promise<HistoricalTask | null> {
+    const stmt = this.db.prepare("SELECT * FROM historical_tasks WHERE id = ?");
+    const row = stmt.get(id) as HistoricalTaskRow | undefined;
+    return row ? this.mapRowToEntity(row) : null;
   }
 
   public async findByProjectId(projectId: string): Promise<HistoricalTask[]> {
@@ -139,5 +148,11 @@ export class SqliteHistoricalTaskRepository implements IHistoricalTaskRepository
     );
     const row = stmt.get(projectId, normalized) as { count: number };
     return row.count > 0;
+  }
+
+  public async deleteById(id: string): Promise<boolean> {
+    const stmt = this.db.prepare("DELETE FROM historical_tasks WHERE id = ?");
+    const result = stmt.run(id);
+    return result.changes > 0;
   }
 }

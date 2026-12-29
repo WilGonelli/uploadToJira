@@ -1,143 +1,137 @@
 # Jira AI Flow - MCP Server & AI Task Orchestrator
 
-A full-stack, local-first platform powered by **Google Gemini AI** and the **Model Context Protocol (MCP)** to plan Jira tasks, prevent duplicate work scopes, automate task uploads, and generate technical implementation comments from local codebases.
+A full-stack, local-first platform powered by **Google Gemini AI** and the **Model Context Protocol (MCP)** to create project-scoped AI contexts, decompose features into atomic Jira tasks, prevent duplicate work, upload directly to Jira Cloud, and generate technical implementation comments.
 
 ---
 
-## 📸 Visual Tour & Core Features
+## What Changed in v2 (Architecture Overhaul)
 
-### 1. Planejamento Inteligente de Tarefas (Task Studio)
-Decomponha requisitos e funcionalidades em tarefas atômicas padronizadas pelo `TASK_CREATION_RULES.md`. A IA consulta o histórico salvo no SQLite para evitar tarefas duplicadas e apresenta cards interativos com suporte a edição manual e envio direto ao Jira Cloud.
+1. **Dynamic Jira Project Resolution (Bug Fixed)**
+   - Previously, `UploadTasksUseCase` did not load the selected project, `JiraService` tried to guess `project.key` by splitting `task.parent`, and `PlanTasksUseCase` / `GeminiService` / `index.ts` hardcoded `IMPCT-*` keys and team emails.
+   - Now every upload explicitly resolves `project.key` from the selected project in SQLite (`UploadTasksUseCase` → `JiraService.uploadTasks(tasks, { projectKey, defaultParentKey, issueType })`), validates issue key formats, and surfaces field-level Jira API errors (`errorMessages` + `errors`).
+   - Added `GET /api/jira/projects` so you can discover real project keys directly from Jira Cloud inside the project creation modal.
 
-![Planejamento Inteligente de Tarefas](Docs/assets/screenshots/01-task-planner-view.png)
+2. **AI-Powered 2-Step Project Creation & Persistent Context**
+   - Step 1: Enter project name, Jira Project Key (or pick from Jira), optional parent/epic key, language (`pt-BR` or `en`), optional workspace path, editable per-category Jira rules, and a **Project Description**.
+   - Step 2: Gemini AI automatically generates a structured, reusable **Technical Context (`contextMarkdown`)** with optional clarification questions for iterative refinement.
+   - Every future task planning and comment generation run automatically loads that project's saved description, context, rules, and task history.
+
+3. **Editable Per-Project Routing Rules (`taskRules`)**
+   - Each project defines its own editable categories (e.g. *Desenvolvimento*, *Testes / QA*, *Documentação Técnica*, *Treinamento Semanal*, or custom categories) with **Parent Key**, **Phase**, **Activity**, **default Story Points**, and **match keywords**.
+   - Includes a one-click **"Carregar preset IMPCT"** button to restore `IMPCT-297`, `IMPCT-120`, `IMPCT-306`, and `IMPCT-122` only when needed — never leaking into other projects.
+   - Rules can be edited both during project creation/editing (`ProjectModal`) and directly inside **Projetos & Contexto** (`TaskRulesEditor`).
+
+4. **Full Project Lifecycle & Deduplication History**
+   - Edit and delete projects directly in the UI (`PUT /api/projects/:id`, `DELETE /api/projects/:id`).
+   - Inspect and remove historical task entries used for duplicate prevention (`GET /api/projects/:id/history`, `DELETE /api/history/:id`).
+   - SQLite schema migrations automatically upgrade existing databases without losing data.
+
+4. **Strict Validation, Security & Reliability**
+   - Zod request validation across all HTTP endpoints (`backend/src/interfaces/http/validation.ts`).
+   - Path traversal protection in `CodebaseScanner.readFilesContent`.
+   - Real backend health status in the Header (`Jira Live`, `Modo Dry-Run`, `Gemini sem chave`, `API Offline`).
+   - Accurate partial/total upload error reporting and automatic state reset when switching active projects.
+   - `JiraMcpServer` now routes every MCP tool through the exact same application use cases as the HTTP API.
 
 ---
 
-### 2. Cadastro & Alternância de Múltiplos Projetos
-Gerencie múltiplos projetos de software no mesmo ambiente. Cada projeto possui suas próprias chaves Jira (`JIRA_PROJECT_KEY`, `JIRA_PARENT_KEY`), caminho no workspace e contexto técnico persistido no SQLite.
+## Quick Start
 
-![Cadastro de Novo Projeto](Docs/assets/screenshots/04-new-project-modal.png)
+### 1. Environment Configuration
 
----
-
-### 3. Minhas Tarefas no Jira & Registro de Atividades (Work Logger)
-Consulte as tarefas atribuídas ao seu usuário no Jira Cloud. Com um clique em **"Registrar Atividades"**, a IA inspeciona os arquivos modificados no repositório, cruza com a descrição e DoD da tarefa e redige um relatório técnico no padrão formal `COMMENT_RULES.md` para você revisar e postar no Jira.
-
-![Minhas Tarefas Atribuídas no Jira](Docs/assets/screenshots/02-my-tasks-view.png)
-
----
-
-### 4. Gerenciamento de Contexto Técnico & Refinamento com IA
-O cérebro do projeto. Escolha entre:
-1. **Varredura Automática de Código**: A IA inspeciona a árvore de diretórios e dependências para sintetizar a arquitetura.
-2. **Contexto Manual com Perguntas Interativas**: Cole um resumo do projeto e o Gemini fará perguntas direcionadas para preencher lacunas antes de salvar.
-
-![Contexto Técnico do Projeto](Docs/assets/screenshots/03-project-context-view.png)
-
----
-
-## 🚀 Como Executar o Projeto
-
-Você pode executar a aplicação utilizando **Podman** ou **Docker**.
-
-### 1. Configuração do Ambiente (.env)
-
-O arquivo [backend/.env](backend/.env) já vem pré-configurado com suas credenciais do Jira. Verifique se as seguintes variáveis essenciais estão preenchidas:
+Copy `backend/.env.example` to `backend/.env` and configure:
 
 ```env
-# Porta e banco de dados SQLite local
 PORT=3001
+CORS_ORIGIN=http://localhost:5173
 DATABASE_PATH=/app/data/jira_ai_orchestrator.sqlite
 WORKSPACE_ROOT_PATH=/workspace
 
-# Google Gemini AI (Obtenha gratuitamente no Google AI Studio)
-GEMINI_API_KEY=sua_chave_aqui
-GEMINI_MODEL=gemini-3.5-flash-lite
+GEMINI_API_KEY=your_gemini_api_key
+GEMINI_MODEL=gemini-2.5-flash
 
-# Credenciais Globais do Jira Cloud
-JIRA_DOMAIN=https://sua-empresa.atlassian.net
-JIRA_EMAIL=seu-email@empresa.com
-JIRA_API_TOKEN=seu_token_api_jira
+JIRA_DOMAIN=https://your-company.atlassian.net
+JIRA_EMAIL=your-email@company.com
+JIRA_API_TOKEN=your_jira_api_token
 
-# IDs dos campos customizados da sua instância Jira
+# Optional Jira custom field IDs
 JIRA_STORY_POINTS_FIELD_ID=customfield_10002
 JIRA_PHASE_FIELD_ID=customfield_15281
 JIRA_ACTIVITY_FIELD_ID=customfield_15282
 JIRA_DONE_TRANSITION_ID=1071
 
-# Modo Simulação: true protege o Jira contra alterações reais durante testes
+# Safe simulation mode when testing
 DRY_RUN=true
 ```
 
----
-
-### 2. Execução com Podman
-
-O projeto inclui o manifesto OCI [compose.yaml](compose.yaml) com suporte nativo a volumes rootless e permissões SELinux (`:Z`):
+### 2. Run with Docker or Podman
 
 ```bash
-# Na raiz do projeto:
+docker compose up --build
+# or
 podman compose up --build
 ```
-*(Caso use o utilitário Python `podman-compose`, execute: `podman-compose up --build`)*
 
-Para parar os containers:
+### 3. Run Locally (Development)
+
 ```bash
-podman compose down
+# Terminal 1 - Backend
+cd backend && npm install && npm run dev
+
+# Terminal 2 - Frontend
+cd frontend && npm install && npm run dev
+```
+
+Access:
+- **Frontend UI**: [http://localhost:5173](http://localhost:5173)
+- **Backend API**: [http://localhost:3001](http://localhost:3001)
+- **Health Check**: [http://localhost:3001/api/health](http://localhost:3001/api/health)
+
+---
+
+## Testing & Build
+
+```bash
+# Backend
+cd backend && npm run build && npm test
+
+# Frontend
+cd frontend && npm run build && npm test
 ```
 
 ---
 
-### 3. Execução com Docker
+## Architecture Overview
 
-Se preferir utilizar o Docker tradicional (Docker Desktop ou Docker Engine), o manifesto [compose.yaml](compose.yaml) é o padrão oficial OCI reconhecido nativamente pelo Docker Compose v2:
+- **Backend (`backend/src/`) — Clean Architecture**
+  - `domain/`: Pure entities (`Project`, `ProjectJiraRules`, `JiraTask`, `HistoricalTask`, `TaskComment`) and repository/service interfaces.
+  - `application/use-cases/`: `ManageProjectUseCase`, `PlanTasksUseCase`, `UploadTasksUseCase`, `GetMyTasksUseCase`, `GenerateCommentUseCase`, `UploadCommentUseCase`.
+  - `infrastructure/`: `SqliteDatabase` (idempotent migrations), `JiraService` (REST API v3 + discovery + field error parsing), `GeminiService` (dynamic per-project prompts), `CodebaseScanner` (multi-language + traversal guard), `JiraMcpServer` (stdio MCP server delegating to use cases).
+  - `interfaces/http/`: Express router, controllers, and Zod schemas.
 
-```bash
-# Na raiz do projeto:
-docker compose up --build
-```
-
-Para parar os containers:
-```bash
-docker compose down
-```
-
----
-
-### 4. Acessos no Navegador
-
-Após a inicialização dos containers:
-- **Interface Web (Frontend)**: [http://localhost:5173](http://localhost:5173)
-- **API REST & Servidor MCP (Backend)**: [http://localhost:3001](http://localhost:3001)
-- **Health Check da Aplicação**: [http://localhost:3001/api/health](http://localhost:3001/api/health)
+- **Frontend (`frontend/src/`) — Strict MVVM & WCAG 2.1 AA+**
+  - `models/`: Pure TypeScript contracts and validators (zero React).
+  - `api/`: Typed HTTP client modules (`httpClient`, `systemApi`, `projectApi`, `taskApi`, `commentApi`).
+  - `viewmodels/`: `useAppViewModel`, `useProjectModalViewModel`, `useProjectContextViewModel`, `useTaskPlannerViewModel`, `useMyTasksViewModel`.
+  - `views/`: Accessible semantic components with CSS Modules (`Header`, `Sidebar`, `ProjectModal`, `TaskPlannerView`, `TaskCard`, `MyTasksView`, `CommentModal`, `ProjectContextView`).
 
 ---
 
-## 🏗️ Destaques da Arquitetura
+## API Endpoints
 
-### Backend (`backend/`) - Clean Architecture
-- **Domain**: Entidades e regras de negócio puras em TypeScript (`Project`, `JiraTask`, `TaskComment`, `HistoricalTask`).
-- **Application**: Casos de uso isolados (`PlanTasksUseCase`, `UploadTasksUseCase`, `GetMyTasksUseCase`, `GenerateCommentUseCase`, `ManageProjectUseCase`).
-- **Infrastructure**:
-  - **SQLite Database** (`better-sqlite3`): Persistência local no volume `./data` que previne a recriação de tarefas já submetidas.
-  - **Servidor MCP** (`@modelcontextprotocol/sdk`): Expõe ferramentas padronizadas (`plan_tasks`, `upload_tasks_to_jira`, `get_my_tasks`, `generate_task_comment`, `scan_project_codebase`).
-  - **Google Gemini SDK** (`@google/genai`): Geração estruturada com `gemini-3.5-flash-lite`.
-  - **PathResolver**: Detecção inteligente de ambiente (WSL / Docker / Podman / Windows) para mapear caminhos literais do Windows como `C:/Users/...` para `/mnt/c/Users/...` de forma transparente.
-
-### Frontend (`frontend/`) - Strict MVVM & WCAG 2.1 AA
-- **Models**: Contratos e entidades de domínio em TypeScript puro (zero dependência de React).
-- **ViewModels**: Custom hooks isolados (`useTaskPlannerViewModel`, `useMyTasksViewModel`, `useProjectContextViewModel`).
-- **Views**: Componentes React funcionais com suporte completo a leitores de tela, navegação por teclado (`Tab`, `Escape`) e contraste acessível.
-
----
-
-## 📚 Documentação Técnica & Regras
-
-- [Especificação da Arquitetura Backend](backend/Docs/ARCHITECTURE.md)
-- [Guia de Obtenção da Chave da API do Gemini](backend/Docs/GEMINI_API_KEY_GUIDE.md)
-- [Regras de Criação e Decomposição de Tarefas](backend/Docs/rules/TASK_CREATION_RULES.md)
-- [Regras Formais para Relatórios de Conclusão](backend/Docs/rules/COMMENT_RULES.md)
-- [Exemplos Práticos de Tarefas em Markdown](backend/Docs/examples/TASKS_EXAMPLE.md)
-- [Exemplo de Contexto Técnico de Projeto](backend/Docs/examples/project-context.md)
-- [Diretrizes de Arquitetura MVVM e Acessibilidade Frontend](frontend/Docs/MVVM_ARCHITECTURE.md)
-- [Especificação dos Componentes da Interface](frontend/Docs/COMPONENT_SPECIFICATIONS.md)
+| Method | Path | Description |
+| :--- | :--- | :--- |
+| `GET` | `/api/health` | Runtime health and capability flags (`dryRun`, `geminiConfigured`, `jiraConfigured`) |
+| `GET` | `/api/jira/projects` | Discover real project keys from Jira Cloud |
+| `GET` | `/api/projects` | List all registered projects |
+| `POST` | `/api/projects` | Create a new project with AI context and Jira rules |
+| `PUT` | `/api/projects/:id` | Update project metadata, rules, or context |
+| `DELETE` | `/api/projects/:id` | Delete a project and its task history |
+| `POST` | `/api/projects/generate-context` | Generate or refine project context with Gemini AI |
+| `GET` | `/api/projects/:id/history` | List uploaded tasks saved for deduplication |
+| `DELETE` | `/api/history/:id` | Remove an entry from task history |
+| `POST` | `/api/tasks/plan` | Decompose a requirement using the project's saved AI context |
+| `POST` | `/api/tasks/upload` | Upload planned tasks to the project's explicit Jira key |
+| `GET` | `/api/tasks/my-tasks` | Query active Jira issues with filters |
+| `POST` | `/api/comments/generate` | Generate a technical implementation comment |
+| `POST` | `/api/comments/upload` | Post a Markdown comment (converted to ADF) to Jira |

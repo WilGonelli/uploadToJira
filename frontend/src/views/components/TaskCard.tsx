@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { JiraTask } from "../../models/JiraTask.js";
 import {
   Edit2,
@@ -28,6 +28,11 @@ export const TaskCard: React.FC<TaskCardProps> = ({
 }) => {
   const [isEditing, setIsEditing] = useState(false);
   const [draft, setDraft] = useState<JiraTask>(task);
+
+  // Keep local edit draft synchronized when upstream task props change (e.g. after Jira upload or reorder).
+  useEffect(() => {
+    setDraft(task);
+  }, [task]);
 
   const handleSave = () => {
     onUpdate(index, draft);
@@ -159,7 +164,7 @@ export const TaskCard: React.FC<TaskCardProps> = ({
                   onChange={(e) =>
                     setDraft({ ...draft, parent: e.target.value })
                   }
-                  placeholder="e.g. IMPCT-297"
+                  placeholder="e.g. PROJ-100"
                   className={styles.formInput}
                 />
               </div>

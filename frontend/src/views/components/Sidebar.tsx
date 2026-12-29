@@ -2,23 +2,33 @@ import React from "react";
 import { Sparkles, CheckSquare, Settings2 } from "lucide-react";
 import styles from "./Sidebar.module.css";
 
+/**
+ * Top-level navigation tabs available in the sidebar.
+ */
 export type ActiveTab = "plan_tasks" | "my_tasks" | "project_context";
 
-interface SidebarProps {
+/**
+ * Props for {@link Sidebar}.
+ */
+export interface SidebarProps {
   activeTab: ActiveTab;
   onTabChange: (tab: ActiveTab) => void;
   onQuickPlanPrompt: () => void;
 }
 
+/**
+ * Primary navigation sidebar for switching between task planning,
+ * Jira work logging, and project context management.
+ */
 export const Sidebar: React.FC<SidebarProps> = ({
   activeTab,
   onTabChange,
   onQuickPlanPrompt,
 }) => {
   return (
-    <nav aria-label="Tool Navigation" className={styles.sidebar}>
+    <nav aria-label="Navegação principal" className={styles.sidebar}>
       <div>
-        <span className={styles.navSectionTitle}>AI & Jira Tools</span>
+        <span className={styles.navSectionTitle}>Ferramentas IA & Jira</span>
         <ul className={styles.navList} role="list">
           <li>
             <button
@@ -57,18 +67,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }
             >
               <Settings2 className={styles.icon} aria-hidden="true" />
-              <span>Contexto do Projeto</span>
+              <span>Projetos & Contexto</span>
             </button>
           </li>
         </ul>
       </div>
 
-      {/* Persistence Note */}
       <div className={styles.footerNote}>
-        <p className={styles.footerTitle}>SQLite Persistido</p>
+        <p className={styles.footerTitle}>Contexto Persistente</p>
         <p>
-          Tarefas e contextos salvos localmente em volume Docker sem perda de
-          histórico.
+          Cada projeto guarda seu contexto de IA, regras Jira e histórico de
+          tasks no SQLite local.
         </p>
       </div>
     </nav>

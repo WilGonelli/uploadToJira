@@ -1,9 +1,11 @@
 import { TaskComment, CommentUploadResult } from "../models/TaskComment.js";
-import { ApiResponse } from "../models/ApiResponse.js";
+import { requestJson } from "./httpClient.js";
 
-const BASE_URL = import.meta.env.VITE_API_URL || "http://localhost:3001";
-
+/**
+ * Payload sent to generate a technical Jira implementation comment.
+ */
 export interface GenerateCommentPayload {
+  projectId?: string;
   issueKey: string;
   summary: string;
   jiraDescription?: string;
@@ -15,28 +17,26 @@ export interface GenerateCommentPayload {
 export async function generateComment(
   payload: GenerateCommentPayload,
 ): Promise<TaskComment> {
-  const res = await fetch(`${BASE_URL}/api/comments/generate`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  const json: ApiResponse<TaskComment> = await res.json();
-  if (!json.success || !json.data)
-    throw new Error(json.error || "Failed to generate comment");
-  return json.data;
+  return requestJson<TaskComment>(
+    "/api/comments/generate",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    "Failed to generate comment",
+  );
 }
 
 export async function uploadComment(
   issueKey: string,
   commentMarkdown: string,
 ): Promise<CommentUploadResult> {
-  const res = await fetch(`${BASE_URL}/api/comments/upload`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ issueKey, commentMarkdown }),
-  });
-  const json: ApiResponse<CommentUploadResult> = await res.json();
-  if (!json.success || !json.data)
-    throw new Error(json.error || "Failed to upload comment");
-  return json.data;
+  return requestJson<CommentUploadResult>(
+    "/api/comments/upload",
+    {
+      method: "POST",
+      body: JSON.stringify({ issueKey, commentMarkdown }),
+    },
+    "Failed to upload comment",
+  );
 }

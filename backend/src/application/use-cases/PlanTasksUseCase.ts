@@ -1,228 +1,154 @@
+import crypto from "crypto";
 import { JiraTask } from "../../domain/entities/JiraTask.js";
+import {
+  Project,
+  ProjectTaskRule,
+  resolveEffectiveTaskRules,
+} from "../../domain/entities/Project.js";
 import { IAIService } from "../../domain/services/IAIService.js";
 import { IProjectRepository } from "../../domain/repositories/IProjectRepository.js";
 import { IHistoricalTaskRepository } from "../../domain/repositories/IHistoricalTaskRepository.js";
 
+/**
+ * Input command for planning Jira tasks scoped to a registered project.
+ */
 export interface PlanTasksCommand {
   projectId: string;
   userPrompt: string;
 }
 
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 /**
- * Normalizes task attributes to strictly enforce Jira task creation rules.
+ * Finds the matching per-project task rule for a given task summary.
+ * Evaluates keyword rules first and falls back to the rule flagged `isDefault`.
+ */
+export function matchProjectTaskRule(
+  summary: string,
+  rules: ProjectTaskRule[],
+): ProjectTaskRule | undefined {
+  const normalizedSummary = summary.trim().toLowerCase();
+
+  for (const rule of rules) {
+    if (rule.isDefault) continue;
+    const keywords = rule.matchKeywords
+      .map((k) => k.trim().toLowerCase())
+      .filter((k) => k.length > 0);
+
+    for (const kw of keywords) {
+      // Match whole word or common Portuguese/English suffixes without false hits (e.g. "doc" != "docker")
+      const pattern = kw.includes(" ")
+        ? new RegExp(escapeRegex(kw), "i")
+        : new RegExp(`(?:^|[^a-zà-ÿ0-9])${escapeRegex(kw)}(?:$|[^a-zà-ÿ0-9])`, "i");
+
+      if (pattern.test(normalizedSummary)) {
+        return rule;
+      }
+    }
+  }
+
+  return rules.find((r) => r.isDefault) ?? rules[0];
+}
+
+/**
+ * Normalizes AI-generated Jira task attributes strictly using the selected project's
+ * own editable `taskRules` (no hardcoded project keys, parents, or team emails).
  */
 export function normalizeJiraTaskAttributes(
   task: JiraTask,
-  defaultParentKey: string = "IMPCT-297",
+  project: Pick<Project, "jiraParentKey" | "jiraRules" | "taskLanguage">,
 ): JiraTask {
-  const summaryLower = task.summary.toLowerCase();
+  const rules = resolveEffectiveTaskRules(project);
+  const summary = task.summary.trim() || "Untitled Task";
+  const matchedRule = matchProjectTaskRule(summary, rules);
 
-  const isTraining =
-    summaryLower.includes("treinamento") || summaryLower.includes("training");
+  const fallbackParent = (project.jiraParentKey || "").trim().toUpperCase();
+  const ruleParent = (matchedRule?.parentKey || fallbackParent)
+    .trim()
+    .toUpperCase();
 
-  if (isTraining) {
-    return {
-      ...task,
-      parent: "IMPCT-122",
-      phase: "",
-      activity: "",
-      storyPoints: 0.5,
-    };
-  }
+  // When a specific keyword rule matched, enforce its exact Parent, Phase, and Activity
+  // (including intentionally empty Phase/Activity, e.g., for Training tasks).
+  const isSpecificRule = Boolean(matchedRule && !matchedRule.isDefault);
 
-  const isTesting =
-    summaryLower.includes("test") ||
-    summaryLower.includes("teste") ||
-    summaryLower.includes("vitest") ||
-    summaryLower.includes("stryker") ||
-    summaryLower.includes("mutation") ||
-    summaryLower.includes("coverage") ||
-    summaryLower.includes("cobertura");
+  const parent = isSpecificRule
+    ? ruleParent || (task.parent || "").trim().toUpperCase()
+    : (task.parent || "").trim().toUpperCase() || ruleParent;
 
-  let description = task.jiraDescription?.trim() || "";
-  let dod = task.dod?.trim() || "";
+  const phase = isSpecificRule
+    ? (matchedRule?.phase ?? "").trim()
+    : (task.phase || "").trim() || (matchedRule?.phase ?? "").trim();
 
-  if (isTesting) {
-    if (!description) {
-      description = `Implementar e expandir a suíte de testes unitários isolada utilizando Vitest e React Testing Library para cobrir o fluxo funcional de ${task.summary}. Garantir cobertura de cenários de sucesso, respostas de erro, manipulação de estado do hook/ViewModel e renderização semântica acessível.`;
-    }
-    if (!dod) {
-      dod = `1. Suíte de testes criada com Vitest e React Testing Library cobrindo fluxos de sucesso e exceção.\n2. Asserções implementadas consultando elementos exclusivamente por papéis acessíveis (screen.getByRole / getByLabelText).\n3. Testes executando e passando com 100% de sucesso sem quebras de cobertura via npm test.`;
-    }
-    return {
-      ...task,
-      parent: "IMPCT-120",
-      phase: "4",
-      activity: "3",
-      storyPoints: 1,
-      assign: task.assign || "me",
-      jiraDescription: description,
-      dod,
-    };
-  }
+  const activity = isSpecificRule
+    ? (matchedRule?.activity ?? "").trim()
+    : (task.activity || "").trim() || (matchedRule?.activity ?? "").trim();
 
-  const isDoc =
-    summaryLower.includes("doc") ||
-    summaryLower.includes("documenta") ||
-    summaryLower.includes("readme") ||
-    summaryLower.includes("manual");
-
-  if (isDoc) {
-    if (!description) {
-      description = `Atualizar e consolidar a documentação técnica em Markdown para ${task.summary}. Registrar especificações arquiteturais (MVVM), ciclo de vida, contratos de interface e referências aos arquivos em Docs/ e README.md.`;
-    }
-    if (!dod) {
-      dod = `1. Arquivos de documentação em Docs/ e README.md devidamente atualizados.\n2. Contratos de interface, ViewModels e fluxos explicados em inglês técnico claro.\n3. Referências a endpoints e caminhos de arquivo sincronizados com o repositório.`;
-    }
-    return {
-      ...task,
-      parent: "IMPCT-306",
-      phase: "5",
-      activity: "4",
-      storyPoints: 1,
-      assign: task.assign || "me",
-      jiraDescription: description,
-      dod,
-    };
-  }
-
-  // Development task: enforce valid parent, phase, activity and story points
-  const validParent =
-    task.parent && task.parent !== "IMPCT-300" && task.parent.trim()
-      ? task.parent.trim()
-      : defaultParentKey || "IMPCT-297";
-
-  const validPhase =
-    task.phase &&
-    !["development", "dev", "desenvolvimento", "testing", "test"].includes(
-      task.phase.toLowerCase(),
-    )
-      ? task.phase.trim()
-      : "3";
-
-  const validActivity =
-    task.activity &&
-    !["testing", "test", "development", "dev"].includes(
-      task.activity.toLowerCase(),
-    )
-      ? task.activity.trim()
-      : "5";
-
-  const validSp =
+  const rawSp =
     typeof task.storyPoints === "number" &&
-    task.storyPoints > 0 &&
-    task.storyPoints <= 2
+    Number.isFinite(task.storyPoints) &&
+    task.storyPoints > 0
       ? task.storyPoints
-      : 2;
+      : undefined;
 
-  if (!description) {
-    description = `Desenvolver e integrar a funcionalidade de ${task.summary} no front-end. Aplicar separação de responsabilidades pelo padrão MVVM (Model, ViewModel e View), estilização via CSS Modules e conformidade rigorosa com acessibilidade WCAG 2.1 AA.`;
+  const storyPoints =
+    isSpecificRule &&
+    typeof matchedRule?.defaultStoryPoints === "number" &&
+    matchedRule.defaultStoryPoints > 0
+      ? matchedRule.defaultStoryPoints
+      : rawSp ?? matchedRule?.defaultStoryPoints ?? project.jiraRules.defaultStoryPoints ?? 2;
+
+  let description = (task.jiraDescription || "").trim();
+  let dod = (task.dod || "").trim();
+
+  if (!description && !isSpecificRule) {
+    description =
+      project.taskLanguage === "en"
+        ? `Implement "${summary}" following the project's technical context and architectural guidelines.`
+        : `Implementar "${summary}" seguindo o contexto técnico e as diretrizes arquiteturais do projeto.`;
+  } else if (!description && matchedRule?.name) {
+    // Allow intentionally blank description only if the category has no phase/activity (e.g. Training)
+    const isMinimalTrainingCategory =
+      !matchedRule.phase &&
+      !matchedRule.activity &&
+      matchedRule.matchKeywords.some((k) =>
+        ["treinamento", "training"].includes(k.toLowerCase()),
+      );
+    if (!isMinimalTrainingCategory) {
+      description =
+        project.taskLanguage === "en"
+          ? `Execute "${summary}" under category "${matchedRule.name}" following the project context.`
+          : `Executar "${summary}" na categoria "${matchedRule.name}" seguindo o contexto do projeto.`;
+    }
   }
-  if (!dod) {
-    dod = `1. Funcionalidade implementada na camada apropriada (View/ViewModel/Model) sem dependências circulares.\n2. Estilização responsiva estruturada via CSS Modules nativos.\n3. Acessibilidade semântica (rótulos acessíveis, roles e navegação por teclado) validada.`;
+
+  if (!dod && description) {
+    dod =
+      project.taskLanguage === "en"
+        ? "1. Implementation matches the agreed scope.\n2. Code quality checks pass cleanly."
+        : "1. Implementação atende ao escopo acordado.\n2. Verificações de qualidade executadas sem falhas.";
   }
 
   return {
     ...task,
-    parent: validParent,
-    phase: validPhase,
-    activity: validActivity,
-    storyPoints: validSp,
-    assign: task.assign || "me",
+    id: task.id || crypto.randomUUID(),
+    summary,
+    parent,
+    phase,
+    activity,
+    storyPoints,
+    assign: (task.assign || "me").trim(),
     jiraDescription: description,
     dod,
+    implementation: task.implementation || "",
   };
 }
 
 /**
- * Ensures weekly training tasks contain all 3 standard weeks per requested assignee
- * conforming strictly to Rule 3 of TASK_CREATION_RULES.md.
+ * Use case that loads a project's AI-generated context, editable routing rules,
+ * and task history, then decomposes a requirement into atomic Jira tasks.
  */
-export function ensureWeeklyTrainingTasks(
-  tasks: JiraTask[],
-  userPrompt: string,
-): JiraTask[] {
-  const promptLower = userPrompt.toLowerCase();
-  const hasTrainingInPrompt =
-    promptLower.includes("treinamento") || promptLower.includes("training");
-
-  const trainingTasksInList = tasks.filter((t) => {
-    const s = t.summary.toLowerCase();
-    return s.includes("treinamento") || s.includes("training");
-  });
-
-  if (!hasTrainingInPrompt && trainingTasksInList.length === 0) {
-    return tasks;
-  }
-
-  const isOnlyIntern =
-    promptLower.includes("apenas para o estagiario") ||
-    promptLower.includes("somente para o estagiario") ||
-    promptLower.includes("apenas para o estagiário") ||
-    promptLower.includes("somente para o estagiário");
-
-  const isOnlyJunior =
-    promptLower.includes("apenas para mim") ||
-    promptLower.includes("somente para mim") ||
-    promptLower.includes("apenas para o junior") ||
-    promptLower.includes("somente para o junior");
-
-  const wantsJunior =
-    !isOnlyIntern &&
-    (promptLower.includes("mim") ||
-      promptLower.includes("junior") ||
-      promptLower.includes("júnior") ||
-      promptLower.includes("me") ||
-      trainingTasksInList.some((t) => t.assign === "me") ||
-      hasTrainingInPrompt);
-
-  const wantsIntern =
-    !isOnlyJunior &&
-    (promptLower.includes("estagiario") ||
-      promptLower.includes("estagiário") ||
-      promptLower.includes("nicolas") ||
-      trainingTasksInList.some((t) => t.assign.includes("nicolas")) ||
-      (!isOnlyJunior &&
-        hasTrainingInPrompt &&
-        !promptLower.includes("apenas para mim")));
-
-  const assignees: string[] = [];
-  if (wantsJunior) assignees.push("me");
-  if (wantsIntern) assignees.push("nicolas.santos@fit-tecnologia.org.br");
-
-  // Keep non-training tasks
-  const nonTrainingTasks = tasks.filter((t) => {
-    const s = t.summary.toLowerCase();
-    return !s.includes("treinamento") && !s.includes("training");
-  });
-
-  // Generate 3 standard weeks for each target assignee
-  const canonicalTrainingTasks: JiraTask[] = [];
-  for (const assignee of assignees) {
-    for (const week of [1, 2, 3]) {
-      canonicalTrainingTasks.push({
-        number: "00",
-        summary: `Treinamento semanal - Semana ${week}`,
-        status: "OPEN",
-        parent: "IMPCT-122",
-        storyPoints: 0.5,
-        phase: "",
-        activity: "",
-        assign: assignee,
-        jiraDescription: "",
-        dod: "",
-        implementation: "",
-      });
-    }
-  }
-
-  const combined = [...nonTrainingTasks, ...canonicalTrainingTasks];
-  return combined.map((t, idx) => ({
-    ...t,
-    number: String(idx + 1).padStart(2, "0"),
-  }));
-}
-
 export class PlanTasksUseCase {
   constructor(
     private readonly projectRepo: IProjectRepository,
@@ -243,16 +169,22 @@ export class PlanTasksUseCase {
 
     const plannedTasks = await this.aiService.planTasks({
       userPrompt: command.userPrompt,
+      projectName: project.name,
+      jiraProjectKey: project.jiraProjectKey,
+      jiraParentKey: project.jiraParentKey,
+      projectDescription: project.description,
       projectContextMarkdown: project.contextMarkdown,
+      taskLanguage: project.taskLanguage,
+      jiraRules: {
+        ...project.jiraRules,
+        taskRules: resolveEffectiveTaskRules(project),
+      },
       historicalTaskSummaries: historicalSummaries,
     });
 
-    // Strictly normalize Jira attributes to ensure compliance with TASK_CREATION_RULES
-    const normalizedTasks = plannedTasks.map((task) =>
-      normalizeJiraTaskAttributes(task, project.jiraParentKey),
-    );
-
-    // Expand weekly training tasks to the mandatory 3 weeks per person if requested
-    return ensureWeeklyTrainingTasks(normalizedTasks, command.userPrompt);
+    return plannedTasks.map((task, index) => ({
+      ...normalizeJiraTaskAttributes(task, project),
+      number: String(index + 1).padStart(2, "0"),
+    }));
   }
 }

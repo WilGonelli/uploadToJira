@@ -104,15 +104,49 @@
   outline: 2px solid var(--color-border-focus);
 }
 
+.logoSvg {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+.buttonIcon {
+  width: 1rem;
+  height: 1rem;
+  color: #60a5fa;
+}
+
+.statusIcon {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
 .statusPill {
   display: flex;
   align-items: center;
   gap: 0.375rem;
-  background-color: var(--color-success-bg);
-  color: var(--color-success);
-  border: 1px solid var(--color-success-border);
+  background-color: var(--color-bg-surface-elevated);
+  color: var(--color-text-secondary);
+  border: 1px solid var(--color-border-default);
   padding: 0.25rem 0.625rem;
   border-radius: var(--radius-full);
   font-size: 0.75rem;
   font-weight: 500;
+}
+
+.statusLive {
+  background-color: var(--color-success-bg);
+  color: var(--color-success);
+  border-color: var(--color-success-border);
+}
+
+.statusWarning {
+  background-color: var(--color-warning-bg);
+  color: var(--color-warning);
+  border-color: var(--color-warning-border);
+}
+
+.statusOffline {
+  background-color: var(--color-danger-bg);
+  color: #fca5a5;
+  border-color: var(--color-danger-border);
 }

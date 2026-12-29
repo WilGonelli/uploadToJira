@@ -23,6 +23,7 @@ describe("GetMyTasksUseCase", () => {
   ];
 
   const mockJiraService: IJiraService = {
+    listProjects: vi.fn(),
     fetchMyAssignedTasks: vi.fn().mockResolvedValue(mockTasks),
     createIssue: vi.fn(),
     uploadTasks: vi.fn(),

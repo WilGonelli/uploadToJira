@@ -1,12 +1,22 @@
-import { JiraTask, TaskUploadResult } from "../entities/JiraTask.js";
+import {
+  JiraTask,
+  JiraUploadOptions,
+  TaskUploadResult,
+} from "../entities/JiraTask.js";
+import { JiraProjectSummary } from "../entities/Project.js";
 import { CommentUploadResult } from "../entities/TaskComment.js";
 
 /**
- * Interface contract for Jira Cloud REST API operations.
+ * Abstraction for interacting with Jira Cloud REST API v3.
  */
 export interface IJiraService {
   /**
-   * Fetches issues assigned to the authenticated user or all project tasks, optionally filtered by project key, status category, and active sprint.
+   * Lists available Jira projects accessible by the configured credentials.
+   */
+  listProjects(): Promise<JiraProjectSummary[]>;
+
+  /**
+   * Fetches active Jira tasks matching the provided filters.
    */
   fetchMyAssignedTasks(
     statusCategory?: string,
@@ -17,17 +27,23 @@ export interface IJiraService {
   ): Promise<JiraTask[]>;
 
   /**
-   * Creates a single task issue in Jira Cloud.
+   * Creates a single Jira issue inside the explicitly provided project context.
    */
-  createIssue(task: JiraTask): Promise<{ issueKey: string; issueUrl: string }>;
+  createIssue(
+    task: JiraTask,
+    options?: JiraUploadOptions,
+  ): Promise<{ issueKey: string; issueUrl: string }>;
 
   /**
-   * Batch creates multiple tasks in Jira Cloud.
+   * Uploads a batch of tasks to Jira Cloud under the specified project key.
    */
-  uploadTasks(tasks: JiraTask[]): Promise<TaskUploadResult>;
+  uploadTasks(
+    tasks: JiraTask[],
+    options?: JiraUploadOptions,
+  ): Promise<TaskUploadResult>;
 
   /**
-   * Adds an implementation comment formatted in ADF to a Jira issue.
+   * Posts a Markdown-formatted implementation comment converted to ADF on a Jira issue.
    */
   addComment(
     issueKey: string,
@@ -35,7 +51,7 @@ export interface IJiraService {
   ): Promise<CommentUploadResult>;
 
   /**
-   * Transitions an issue to DONE state.
+   * Attempts to transition a Jira issue to its Done status.
    */
   transitionToDone(issueKey: string): Promise<boolean>;
 }

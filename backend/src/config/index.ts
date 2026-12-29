@@ -3,6 +3,9 @@ import path from "path";
 
 dotenv.config();
 
+/**
+ * Strongly typed runtime configuration loaded from environment variables.
+ */
 export interface AppConfig {
   port: number;
   corsOrigin: string;
@@ -16,13 +19,10 @@ export interface AppConfig {
     domain: string;
     email: string;
     apiToken: string;
-    projectKey: string;
-    parentKey: string;
+    defaultProjectKey: string;
+    defaultParentKey: string;
     issueType: string;
-    storyPoints: number;
     storyPointsFieldId?: string;
-    phaseValue: string;
-    activityValue: string;
     phaseFieldId?: string;
     activityFieldId?: string;
     doneTransitionId?: string;
@@ -30,6 +30,9 @@ export interface AppConfig {
   };
 }
 
+/**
+ * Loads and normalizes application configuration from `process.env`.
+ */
 export function loadConfig(): AppConfig {
   return {
     port: parseInt(process.env.PORT || "3001", 10),
@@ -41,20 +44,21 @@ export function loadConfig(): AppConfig {
       process.env.WORKSPACE_ROOT_PATH || path.resolve(process.cwd(), "../.."),
     gemini: {
       apiKey: (process.env.GEMINI_API_KEY || "").trim(),
-      model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
+      model: (process.env.GEMINI_MODEL || "gemini-2.5-flash").trim(),
     },
     jira: {
       domain: (process.env.JIRA_DOMAIN || "").trim().replace(/\/+$/, ""),
       email: (process.env.JIRA_EMAIL || "").trim(),
       apiToken: (process.env.JIRA_API_TOKEN || "").trim(),
-      projectKey: (process.env.JIRA_PROJECT_KEY || "IMPCT").trim(),
-      parentKey: (process.env.JIRA_PARENT_KEY || "").trim(),
+      defaultProjectKey: (process.env.JIRA_PROJECT_KEY || "")
+        .trim()
+        .toUpperCase(),
+      defaultParentKey: (process.env.JIRA_PARENT_KEY || "")
+        .trim()
+        .toUpperCase(),
       issueType: (process.env.JIRA_ISSUE_TYPE || "Task").trim(),
-      storyPoints: parseFloat(process.env.JIRA_STORY_POINTS || "0.5"),
       storyPointsFieldId:
         process.env.JIRA_STORY_POINTS_FIELD_ID?.trim() || undefined,
-      phaseValue: (process.env.JIRA_PHASE_VALUE || "").trim(),
-      activityValue: (process.env.JIRA_ACTIVITY_VALUE || "").trim(),
       phaseFieldId: process.env.JIRA_PHASE_FIELD_ID?.trim() || undefined,
       activityFieldId: process.env.JIRA_ACTIVITY_FIELD_ID?.trim() || undefined,
       doneTransitionId:

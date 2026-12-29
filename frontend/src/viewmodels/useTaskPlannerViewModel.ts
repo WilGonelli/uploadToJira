@@ -1,7 +1,15 @@
-import { useState, useCallback } from "react";
-import { JiraTask, TaskUploadResult } from "../models/JiraTask.js";
+import { useState, useCallback, useEffect } from "react";
+import {
+  JiraTask,
+  TaskUploadResult,
+  buildWeeklyTrainingTasks,
+} from "../models/JiraTask.js";
+import { Project, resolveEffectiveTaskRules } from "../models/Project.js";
 import * as taskApi from "../api/taskApi.js";
 
+/**
+ * Reactive state exposed by {@link useTaskPlannerViewModel}.
+ */
 export interface TaskPlannerState {
   userPrompt: string;
   plannedTasks: JiraTask[];
@@ -11,18 +19,33 @@ export interface TaskPlannerState {
   uploadResult: TaskUploadResult | null;
 }
 
+/**
+ * Actions exposed by {@link useTaskPlannerViewModel}.
+ */
 export interface TaskPlannerActions {
   setUserPrompt: (prompt: string) => void;
   handlePlanTasks: (projectId: string) => Promise<void>;
   handleUpdateTaskCard: (index: number, updatedTask: Partial<JiraTask>) => void;
   handleRemoveTaskCard: (index: number) => void;
-  handleAddTaskCard: () => void;
+  handleAddTaskCard: (project?: Project | null) => void;
+  handleGenerateWeeklyTasks: (project: Project | null) => void;
   handleUploadToJira: (projectId: string) => Promise<void>;
   clearUploadResult: () => void;
   clearError: () => void;
 }
 
-export function useTaskPlannerViewModel(): {
+function generateLocalTaskId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/**
+ * ViewModel governing AI task planning, manual card editing,
+ * and batch Jira upload scoped to the active project.
+ */
+export function useTaskPlannerViewModel(activeProjectId?: string): {
   state: TaskPlannerState;
   actions: TaskPlannerActions;
 } {
@@ -35,14 +58,21 @@ export function useTaskPlannerViewModel(): {
     null,
   );
 
+  // Reset planned tasks when switching projects to prevent accidental cross-project uploads.
+  useEffect(() => {
+    setPlannedTasks([]);
+    setUploadResult(null);
+    setError(null);
+  }, [activeProjectId]);
+
   const handlePlanTasks = useCallback(
     async (projectId: string) => {
       if (!projectId) {
-        setError("Please select a project before planning tasks.");
+        setError("Selecione um projeto antes de planejar tarefas.");
         return;
       }
       if (!userPrompt.trim()) {
-        setError("Please enter a requirement or feature description.");
+        setError("Descreva o requisito ou funcionalidade para a IA planejar.");
         return;
       }
 
@@ -51,10 +81,20 @@ export function useTaskPlannerViewModel(): {
       setUploadResult(null);
 
       try {
-        const tasks = await taskApi.planTasks(projectId, userPrompt);
-        setPlannedTasks(tasks);
-      } catch (err: any) {
-        setError(err.message || "Failed to plan tasks with AI.");
+        const tasks = await taskApi.planTasks(projectId, userPrompt.trim());
+        setPlannedTasks(
+          tasks.map((task, idx) => ({
+            ...task,
+            id: task.id || generateLocalTaskId(),
+            number: task.number || String(idx + 1).padStart(2, "0"),
+          })),
+        );
+      } catch (err: unknown) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Falha ao planejar tarefas com a IA.",
+        );
       } finally {
         setIsLoading(false);
       }
@@ -74,37 +114,91 @@ export function useTaskPlannerViewModel(): {
   );
 
   const handleRemoveTaskCard = useCallback((index: number) => {
-    setPlannedTasks((prev) => prev.filter((_, idx) => idx !== index));
+    setPlannedTasks((prev) =>
+      prev
+        .filter((_, idx) => idx !== index)
+        .map((task, idx) => ({
+          ...task,
+          number: String(idx + 1).padStart(2, "0"),
+        })),
+    );
   }, []);
 
-  const handleAddTaskCard = useCallback(() => {
+  const handleAddTaskCard = useCallback((project?: Project | null) => {
+    const defaultRule = project
+      ? resolveEffectiveTaskRules(project).find((r) => r.isDefault) ||
+        resolveEffectiveTaskRules(project)[0]
+      : undefined;
+
     setPlannedTasks((prev) => [
       ...prev,
       {
+        id: generateLocalTaskId(),
         number: String(prev.length + 1).padStart(2, "0"),
-        summary: "New Custom Task",
+        summary: "Nova tarefa personalizada",
         status: "OPEN",
-        parent: "",
-        storyPoints: 1,
-        phase: "Phase 4",
-        activity: "Activity 3",
+        parent: defaultRule?.parentKey || project?.jiraParentKey || "",
+        storyPoints:
+          defaultRule?.defaultStoryPoints ||
+          project?.jiraRules?.defaultStoryPoints ||
+          1,
+        phase: defaultRule?.phase || project?.jiraRules?.defaultPhase || "",
+        activity:
+          defaultRule?.activity || project?.jiraRules?.defaultActivity || "",
         assign: "me",
         jiraDescription:
-          "Describe the task objectives and implementation details.",
-        dod: "1. Unit tests implemented\n2. Code reviewed",
+          "Descreva os objetivos técnicos e o escopo da implementação.",
+        dod: "1. Funcionalidade implementada conforme escopo\n2. Verificações de qualidade aprovadas",
         implementation: "",
       },
     ]);
   }, []);
 
+  const handleGenerateWeeklyTasks = useCallback((project: Project | null) => {
+    if (!project) {
+      setError("Selecione um projeto antes de gerar as tasks semanais padrão.");
+      return;
+    }
+
+    setError(null);
+    setUploadResult(null);
+
+    setPlannedTasks((prev) => {
+      const existingKeys = new Set(
+        prev.map((t) => `${t.summary.trim().toLowerCase()}::${t.assign.trim().toLowerCase()}`),
+      );
+      const generated = buildWeeklyTrainingTasks(
+        project,
+        prev.length,
+        generateLocalTaskId,
+      );
+      const uniqueNew = generated.filter(
+        (t) =>
+          !existingKeys.has(
+            `${t.summary.trim().toLowerCase()}::${t.assign.trim().toLowerCase()}`,
+          ),
+      );
+
+      if (uniqueNew.length === 0) {
+        setError("As tasks semanais padrão já estão na lista atual.");
+        return prev;
+      }
+
+      return [...prev, ...uniqueNew].map((task, idx) => ({
+        ...task,
+        number: String(idx + 1).padStart(2, "0"),
+      }));
+    });
+  }, []);
+
   const handleUploadToJira = useCallback(
     async (projectId: string) => {
       if (!projectId) {
-        setError("Project must be selected to upload tasks.");
+        setError("Selecione um projeto antes de enviar tarefas ao Jira.");
         return;
       }
       if (plannedTasks.length === 0) {
-        setError("No planned tasks to upload.");
+        setError("Nenhuma tarefa planejada para envio.");
         return;
       }
 
@@ -114,12 +208,37 @@ export function useTaskPlannerViewModel(): {
       try {
         const result = await taskApi.uploadTasks(projectId, plannedTasks);
         setUploadResult(result);
-        if (result.successfulTasks.length === plannedTasks.length) {
-          // Update local tasks with assigned keys
-          setPlannedTasks(result.successfulTasks);
+
+        // Merge returned issue keys into matching local cards so successful items stay linked.
+        if (result.successfulTasks.length > 0) {
+          const uploadedByNumber = new Map<string, JiraTask>();
+          const uploadedById = new Map<string, JiraTask>();
+          for (const uploaded of result.successfulTasks) {
+            if (uploaded.id) uploadedById.set(uploaded.id, uploaded);
+            uploadedByNumber.set(uploaded.number, uploaded);
+          }
+
+          setPlannedTasks((prev) =>
+            prev.map((task) => {
+              const match =
+                (task.id && uploadedById.get(task.id)) ||
+                uploadedByNumber.get(task.number);
+              return match
+                ? {
+                    ...task,
+                    jiraIssueKey: match.jiraIssueKey,
+                    jiraIssueUrl: match.jiraIssueUrl,
+                  }
+                : task;
+            }),
+          );
         }
-      } catch (err: any) {
-        setError(err.message || "Failed to upload tasks to Jira.");
+      } catch (err: unknown) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Falha ao enviar tarefas para o Jira.",
+        );
       } finally {
         setIsUploading(false);
       }
@@ -145,6 +264,7 @@ export function useTaskPlannerViewModel(): {
       handleUpdateTaskCard,
       handleRemoveTaskCard,
       handleAddTaskCard,
+      handleGenerateWeeklyTasks,
       handleUploadToJira,
       clearUploadResult,
       clearError,

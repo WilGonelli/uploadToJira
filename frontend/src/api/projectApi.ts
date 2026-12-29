@@ -2,63 +2,96 @@ import {
   Project,
   CreateProjectInput,
   UpdateProjectInput,
+  GeneratedContextResult,
+  TaskLanguage,
 } from "../models/Project.js";
-import { ApiResponse } from "../models/ApiResponse.js";
+import { HistoricalTask } from "../models/HistoricalTask.js";
+import { requestJson } from "./httpClient.js";
 
-const BASE_URL = import.meta.env.VITE_API_URL || "http://localhost:3001";
+/**
+ * Payload sent to generate or refine a project's technical context using AI.
+ */
+export interface GenerateProjectContextPayload {
+  projectName?: string;
+  jiraProjectKey?: string;
+  description?: string;
+  manualContext?: string;
+  rootPath?: string;
+  taskLanguage?: TaskLanguage;
+  existingContext?: string;
+  clarificationAnswers?: string;
+}
 
 export async function fetchProjects(): Promise<Project[]> {
-  const res = await fetch(`${BASE_URL}/api/projects`);
-  const json: ApiResponse<Project[]> = await res.json();
-  if (!json.success || !json.data)
-    throw new Error(json.error || "Failed to fetch projects");
-  return json.data;
+  return requestJson<Project[]>(
+    "/api/projects",
+    undefined,
+    "Failed to fetch projects",
+  );
 }
 
 export async function createProject(
   input: CreateProjectInput,
 ): Promise<Project> {
-  const res = await fetch(`${BASE_URL}/api/projects`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
-  const json: ApiResponse<Project> = await res.json();
-  if (!json.success || !json.data)
-    throw new Error(json.error || "Failed to create project");
-  return json.data;
+  return requestJson<Project>(
+    "/api/projects",
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+    "Failed to create project",
+  );
 }
 
 export async function updateProject(
   id: string,
   input: UpdateProjectInput,
 ): Promise<Project> {
-  const res = await fetch(`${BASE_URL}/api/projects/${id}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
-  const json: ApiResponse<Project> = await res.json();
-  if (!json.success || !json.data)
-    throw new Error(json.error || "Failed to update project");
-  return json.data;
+  return requestJson<Project>(
+    `/api/projects/${encodeURIComponent(id)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(input),
+    },
+    "Failed to update project",
+  );
 }
 
-export async function refineProjectContext(params: {
-  manualContext?: string;
-  rootPath?: string;
-}): Promise<{
-  refinedContext: string;
-  clarificationQuestions?: string[];
-  isReady: boolean;
-}> {
-  const res = await fetch(`${BASE_URL}/api/projects/refine-context`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(params),
-  });
-  const json = await res.json();
-  if (!json.success || !json.data)
-    throw new Error(json.error || "Failed to refine project context");
-  return json.data;
+export async function deleteProject(id: string): Promise<void> {
+  await requestJson<{ deleted: boolean }>(
+    `/api/projects/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+    "Failed to delete project",
+  );
+}
+
+export async function generateProjectContext(
+  params: GenerateProjectContextPayload,
+): Promise<GeneratedContextResult> {
+  return requestJson<GeneratedContextResult>(
+    "/api/projects/generate-context",
+    {
+      method: "POST",
+      body: JSON.stringify(params),
+    },
+    "Failed to generate project context",
+  );
+}
+
+export async function fetchProjectHistory(
+  projectId: string,
+): Promise<HistoricalTask[]> {
+  return requestJson<HistoricalTask[]>(
+    `/api/projects/${encodeURIComponent(projectId)}/history`,
+    undefined,
+    "Failed to fetch project task history",
+  );
+}
+
+export async function deleteHistoricalTask(id: string): Promise<void> {
+  await requestJson<{ deleted: boolean }>(
+    `/api/history/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+    "Failed to delete historical task",
+  );
 }
